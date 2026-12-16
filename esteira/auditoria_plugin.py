@@ -36,9 +36,14 @@ class AuditoriaPlugin(BasePlugin):
     ) -> dict[str, Any] | None:
         pedido_id = tool_context.session.id
         fc_id = getattr(tool_context, "function_call_id", None)
+        etapa = (
+            "agente.set_model_response"
+            if tool.name == "set_model_response"
+            else "mcp.ferramenta_agente"
+        )
         armazenamento.registrar_trilha(
             pedido_id,
-            "mcp.ferramenta_agente",
+            etapa,
             {
                 "ferramenta": tool.name,
                 "argumentos": tool_args,

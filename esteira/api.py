@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from pydantic import ValidationError
 from google.adk.events._interrupts import index_open_interrupts
 from google.adk.runners import Runner
@@ -222,8 +222,9 @@ async def _executar_turno(pedido_id: str, mensagem: types.Content) -> dict[str, 
 
 
 @app.post("/pedidos", status_code=201, response_model=PedidoResponse)
-async def criar_pedido(corpo: CriarPedidoRequest) -> dict[str, Any]:
+async def criar_pedido(corpo: CriarPedidoRequest, response: Response) -> dict[str, Any]:
     pedido_id = uuid.uuid4().hex[:12]
+    response.headers["Location"] = f"/pedidos/{pedido_id}"
     armazenamento.salvar_pedido(
         pedido_id=pedido_id,
         situacao="aguardando_resposta",
