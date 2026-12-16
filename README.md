@@ -60,7 +60,7 @@ flowchart TD
 
 - **Retomada de `RequestInput` fora do `adk web` sem export público:** no `google-adk==2.16.1`, `create_request_input_response` (`google.adk.workflow.utils._workflow_hitl_utils`) e `index_open_interrupts` (`google.adk.events._interrupts`) não são reexportados na raiz pública do pacote. Importei os dois helpers internos em `esteira/api.py:19,22` (usados em `esteira/api.py:93,265`) e travei a versão exata `google-adk==2.16.1` no `pyproject.toml` e no `uv.lock` para não quebrar em atualização silenciosa.
 - **Saída de `LlmAgent` e replay no plugin de auditoria:** a saída de um `LlmAgent` não chega ao plugin como `event.output` de nó, e a retomada de um workflow reproduz eventos anteriores. No [`AuditoriaPlugin`](esteira/auditoria_plugin.py) (`esteira/auditoria_plugin.py:23-107`), capturei o JSON final de `interpretar_pedido` e as pausas `adk_request_input` em `on_event_callback`, separei a ferramenta interna `set_model_response` das chamadas MCP em `after_tool_callback`, e gravei tudo no SQLite com `dedup_key` (`INSERT OR IGNORE`) para o replay nunca duplicar a trilha.
-- **Resposta vazia do modelo na volta do loop:** quando um modelo devolve vazio após chamar uma ferramenta MCP, o ADK não sobrescreve `ctx.state["pedido_extraido"]`. Para não reaproveitar um time inválido da rodada anterior, `preparar_contexto` limpa `ctx.state["pedido_extraido"] = None` no começo de cada rodada (`esteira/workflow.py:173`) e `interpretar_pedido` usa `RETRY_LLM` (`esteira/workflow.py:683`).
+- **Resposta vazia do modelo na volta do loop:** quando um modelo devolve vazio após chamar uma ferramenta MCP, o ADK não sobrescreve `ctx.state["pedido_extraido"]`. Para não reaproveitar um time inválido da rodada anterior, `preparar_contexto` limpa `ctx.state["pedido_extraido"] = None` no começo de cada rodada (`esteira/workflow.py:176`) e `interpretar_pedido` usa `RETRY_LLM` (`esteira/workflow.py:683`).
 
 ## Garantias
 
@@ -176,8 +176,8 @@ uv run nimbus-verificar --pessoa carla.mendes@nimbus.dev --time risco --cargo en
 
 ## Observação: revisão em par com o agent-revisor
 
-Esta entrega passou pelo processo de revisão em par que uso nos meus projetos com o [agent-revisor](https://github.com/ElderGil/agent-revisor): quem constrói não dá veredito sobre o próprio trabalho. O Antigravity construiu, o Claude Code auditou de forma independente em clone limpo e eu decidi no portão.
+Esta entrega passou pelo processo de revisão em par que uso nos meus projetos com o [agent-revisor](https://github.com/ElderGil/agent-revisor): quem constrói não dá veredito sobre o próprio trabalho. O Antigravity (`Gemini 4 Neon`, `high`) construiu, o Claude Code (`Opus 5.5`, `high`) auditou de forma independente em clone limpo e eu decidi no portão.
 
-| Rodada | Commit | Veredito do auditor (Claude Code) | Resultado |
+| Rodada | Commit | Veredito do auditor (Claude Code — Opus 5.5 high) | Resultado |
 |---|---|---|---|
 | 1 | `23fce58` | aprovado sem bloqueadores (6 observações) | 12/12 passos do Fluxo do Avaliador aprovados em clone limpo (61/61 checagens ao vivo com `gemini-3.5-flash` em 82,9s, 0 falhas estáticas, 0 duplicados e Mermaid conferido no GitHub). Após a aprovação, poli as observações: referência exata de `ResumabilityConfig` (`esteira/workflow.py:749`), seção explícita das limitações do ADK no README, separação de `set_model_response` na trilha (`esteira/auditoria_plugin.py`) e header `Location` no `201` de `POST /pedidos`. |
