@@ -272,6 +272,20 @@ async def garantir_nuvem(pedido_id: str, email: str, papel: str, tentativa: int 
 
 async def revogar_email(pedido_id: str, email: str, tentativa: int = 1) -> list[dict[str, str]]:
     async with httpx.AsyncClient() as client:
+        consulta = await _requisitar(
+            client,
+            pedido_id=pedido_id,
+            sistema="email",
+            operacao="listar_contas",
+            alvo="*",
+            method="GET",
+            path="/email/contas",
+            tentativa=tentativa,
+        )
+        if consulta.status_code != 200:
+            raise RuntimeError(f"Falha ao listar contas de e-mail: HTTP {consulta.status_code}")
+        if email not in consulta.json().get("contas", []):
+            return []
         resp = await _requisitar(
             client,
             pedido_id=pedido_id,
@@ -317,7 +331,11 @@ async def revogar_github(
                 path=f"/github/times/{time_gh}/membros",
                 tentativa=tentativa,
             )
-            membros = consulta.json().get("membros", []) if consulta.status_code == 200 else []
+            if consulta.status_code != 200:
+                raise RuntimeError(
+                    f"Falha ao listar membros do GitHub {time_gh}: HTTP {consulta.status_code}"
+                )
+            membros = consulta.json().get("membros", [])
             if email not in membros:
                 continue
             alvo = f"{time_gh}:{email}"
@@ -368,7 +386,11 @@ async def revogar_chat(
                 path=f"/chat/canais/{canal}/membros",
                 tentativa=tentativa,
             )
-            registros = consulta.json().get("registros", []) if consulta.status_code == 200 else []
+            if consulta.status_code != 200:
+                raise RuntimeError(
+                    f"Falha ao listar membros do chat {canal}: HTTP {consulta.status_code}"
+                )
+            registros = consulta.json().get("registros", [])
             if not any(r.get("email") == email for r in registros):
                 continue
             alvo = f"{canal}:{email}"
@@ -432,7 +454,7 @@ async def revogar_nuvem(pedido_id: str, email: str, tentativa: int = 1) -> list[
                 pedido_id=pedido_id,
                 sistema="nuvem",
                 operacao="remover_atribuicao",
-                alvo=atr_id,
+                alvo=f"{atr_id} ({papel})",
                 method="DELETE",
                 path=f"/nuvem/papeis/{atr_id}",
                 tentativa=tentativa,

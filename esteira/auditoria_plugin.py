@@ -35,6 +35,7 @@ class AuditoriaPlugin(BasePlugin):
         result: dict[str, Any],
     ) -> dict[str, Any] | None:
         pedido_id = tool_context.session.id
+        fc_id = getattr(tool_context, "function_call_id", None)
         armazenamento.registrar_trilha(
             pedido_id,
             "mcp.ferramenta_agente",
@@ -43,6 +44,7 @@ class AuditoriaPlugin(BasePlugin):
                 "argumentos": tool_args,
                 "resultado": result,
             },
+            dedup_key=f"{pedido_id}:tool:{fc_id}" if fc_id else None,
         )
         return None
 

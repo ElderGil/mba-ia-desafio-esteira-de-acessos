@@ -6,7 +6,7 @@ import re
 import unicodedata
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 def normalizar_texto(texto: str) -> str:
@@ -69,6 +69,14 @@ class PedidoExtraido(BaseModel):
 class CriarPedidoRequest(BaseModel):
     texto: str = Field(min_length=1)
 
+    @field_validator("texto")
+    @classmethod
+    def _texto_nao_vazio(cls, v: str) -> str:
+        limpo = v.strip()
+        if not limpo:
+            raise ValueError("texto não pode ser vazio")
+        return limpo
+
 
 class ResponderPendenciaRequest(BaseModel):
     pendencia_id: str = Field(min_length=1)
@@ -77,6 +85,14 @@ class ResponderPendenciaRequest(BaseModel):
 
 class RespostaDadoFaltante(BaseModel):
     texto: str = Field(min_length=1)
+
+    @field_validator("texto")
+    @classmethod
+    def _texto_nao_vazio(cls, v: str) -> str:
+        limpo = v.strip()
+        if not limpo:
+            raise ValueError("texto não pode ser vazio")
+        return limpo
 
 
 class RespostaAprovacao(BaseModel):

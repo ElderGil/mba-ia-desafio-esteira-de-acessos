@@ -172,16 +172,42 @@ async def _executar_turno(pedido_id: str, mensagem: types.Content) -> dict[str, 
             "erro.execucao",
             {"erro": str(exc)},
         )
-        existente = armazenamento.obter_pedido(pedido_id) or {
-            "pedido": None,
-            "acessos": {"criados": [], "revogados": []},
-        }
+        session_parcial = await runtime.session_service.get_session(
+            app_name=APP_NAME,
+            user_id=USER_ID,
+            session_id=pedido_id,
+        )
+        if session_parcial is not None:
+            state = session_parcial.state or {}
+            criados = (
+                list(state.get("criados_email") or [])
+                + list(state.get("criados_github_padrao") or [])
+                + list(state.get("criados_chat") or [])
+                + list(state.get("criados_nuvem_padrao") or [])
+                + list(state.get("criados_sensiveis") or [])
+            )
+            revogados = (
+                list(state.get("revogados_consolidados") or [])
+                or (
+                    list(state.get("revogados_email") or [])
+                    + list(state.get("revogados_github") or [])
+                    + list(state.get("revogados_chat") or [])
+                    + list(state.get("revogados_nuvem") or [])
+                )
+            )
+            pedido_val = state.get("pedido_validado")
+            acessos_val = {"criados": criados, "revogados": revogados}
+        else:
+            existente = armazenamento.obter_pedido(pedido_id) or {}
+            pedido_val = existente.get("pedido")
+            acessos_val = existente.get("acessos") or {"criados": [], "revogados": []}
+
         armazenamento.salvar_pedido(
             pedido_id=pedido_id,
             situacao="falhou",
             pendencia=None,
-            pedido=existente.get("pedido"),
-            acessos=existente.get("acessos") or {"criados": [], "revogados": []},
+            pedido=pedido_val,
+            acessos=acessos_val,
         )
         return armazenamento.obter_pedido(pedido_id)  # type: ignore[return-value]
 

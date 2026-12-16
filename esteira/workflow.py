@@ -44,11 +44,20 @@ from esteira.modelos import (
 )
 
 RETRY_SISTEMAS = RetryConfig(
-    max_attempts=8,
+    max_attempts=10,
     initial_delay=0.3,
     max_delay=2.0,
     backoff_factor=1.5,
+    jitter=0.1,
     exceptions=[sistemas_cliente.SistemaTransitorioError],
+)
+
+RETRY_LLM = RetryConfig(
+    max_attempts=3,
+    initial_delay=1.0,
+    max_delay=4.0,
+    backoff_factor=2.0,
+    jitter=0.2,
 )
 
 INSTRUCAO_AGENTE_EXTRATOR = """
@@ -164,6 +173,7 @@ async def preparar_contexto(ctx: Context, node_input: Any) -> str:
                 dedup_key=f"{pedido_id}:resp_rh:{rodada}",
             )
 
+    ctx.state["pedido_extraido"] = None
     ctx.state["mensagens_rh"] = historico
     linhas = ["Histórico da solicitação do RH:"]
     for idx, item in enumerate(historico, start=1):
@@ -193,29 +203,27 @@ async def validar_pedido_mcp(ctx: Context, node_input: Any) -> AsyncGenerator[An
         yield Event(actions=EventActions(route="dado_faltante"), output={"motivo": "tipo_ausente"})
         return
 
-    # 2. Pessoa obrigatória
-    if not extraido.pessoa or len(extraido.pessoa.strip().split()) < 2:
-        ctx.state["pendencia_dado_mensagem"] = (
-            "Qual é o nome completo (nome e sobrenome) da pessoa deste pedido?"
-        )
-        yield Event(actions=EventActions(route="dado_faltante"), output={"motivo": "pessoa_ausente"})
-        return
-
-    pessoa = extraido.pessoa.strip()
-
-    # 3. Fluxo de desligamento: confere colaborador via MCP
+    # 2. Fluxo de desligamento: aceita identificação por nome completo ou e-mail via MCP
     if extraido.tipo == "desligamento":
-        consulta = await mcp_cliente.consultar_colaborador(extraido.email or pessoa)
-        if not consulta.get("encontrado") and extraido.email:
-            consulta = await mcp_cliente.consultar_colaborador(pessoa)
+        identificador = (extraido.email or extraido.pessoa or "").strip()
+        if not identificador:
+            ctx.state["pendencia_dado_mensagem"] = (
+                "Qual é o nome completo ou o e-mail corporativo da pessoa a ser desligada?"
+            )
+            yield Event(actions=EventActions(route="dado_faltante"), output={"motivo": "pessoa_ausente"})
+            return
+
+        consulta = await mcp_cliente.consultar_colaborador(identificador)
+        if not consulta.get("encontrado") and extraido.pessoa and extraido.email:
+            consulta = await mcp_cliente.consultar_colaborador(extraido.pessoa.strip())
         if not consulta.get("encontrado"):
             ctx.state["pendencia_dado_mensagem"] = (
-                f"Não encontrei '{pessoa}' no diretório da Nimbus. "
+                f"Não encontrei '{identificador}' no diretório da Nimbus. "
                 "Pode confirmar o nome completo ou o e-mail corporativo?"
             )
             yield Event(
                 actions=EventActions(route="dado_faltante"),
-                output={"motivo": "colaborador_nao_encontrado", "pessoa": pessoa},
+                output={"motivo": "colaborador_nao_encontrado", "pessoa": identificador},
             )
             return
 
@@ -236,6 +244,25 @@ async def validar_pedido_mcp(ctx: Context, node_input: Any) -> AsyncGenerator[An
             dedup_key=f"{pedido_id}:validado_desligamento",
         )
         yield Event(actions=EventActions(route="desligamento"), output=pedido_validado)
+        return
+
+    # 3. Pessoa obrigatória na admissão (nome e sobrenome válidos para gerar e-mail corporativo)
+    if not extraido.pessoa:
+        ctx.state["pendencia_dado_mensagem"] = (
+            "Qual é o nome completo (nome e sobrenome) da pessoa deste pedido?"
+        )
+        yield Event(actions=EventActions(route="dado_faltante"), output={"motivo": "pessoa_ausente"})
+        return
+
+    pessoa = extraido.pessoa.strip()
+    try:
+        email_corporativo = gerar_email_corporativo(pessoa)
+    except ValueError:
+        ctx.state["pendencia_dado_mensagem"] = (
+            f"O nome '{pessoa}' está incompleto para gerar o e-mail corporativo. "
+            "Informe o nome e sobrenome da pessoa."
+        )
+        yield Event(actions=EventActions(route="dado_faltante"), output={"motivo": "pessoa_invalida"})
         return
 
     # 4. Fluxo de admissão: valida time, cargo e nível EXCLUSIVAMENTE via servidor MCP
@@ -297,7 +324,6 @@ async def validar_pedido_mcp(ctx: Context, node_input: Any) -> AsyncGenerator[An
         return
 
     assert time_validado is not None and cargo_id is not None and nivel_id is not None
-    email_corporativo = gerar_email_corporativo(pessoa)
     pedido_validado = {
         "tipo": "admissao",
         "pessoa": pessoa,
@@ -506,7 +532,13 @@ async def provisionar_sensiveis(ctx: Context, node_input: Any) -> list[dict[str,
     for p in sensiveis.get("papeis_nuvem", []):
         tarefas.append(sistemas_cliente.garantir_nuvem(pedido_id, email, p, tentativa=tentativa))
 
-    criados = list(await asyncio.gather(*tarefas)) if tarefas else []
+    criados: list[dict[str, str]] = []
+    if tarefas:
+        resultados = await asyncio.gather(*tarefas, return_exceptions=True)
+        erros = [r for r in resultados if isinstance(r, BaseException)]
+        if erros:
+            raise erros[0]
+        criados = [r for r in resultados if isinstance(r, dict)]
     ctx.state["criados_sensiveis"] = criados
     return criados
 
@@ -568,14 +600,21 @@ async def revogar_nuvem(ctx: Context) -> list[dict[str, str]]:
 
 
 def _coletar_revogados_trilha(pedido_id: str) -> list[dict[str, str]]:
-    """Reconstrói todos os itens efetivamente removidos da trilha (preserva itens mesmo após retry parcial)."""
+    """Reconstrói todos os itens efetivamente removidos da trilha (inclusive após grava_e_falha 504)."""
     vistos: set[tuple[str, str]] = set()
     itens: list[dict[str, str]] = []
     for ev in armazenamento.obter_trilha(pedido_id):
         if not ev["etapa"].startswith("sistema."):
             continue
         det = ev["detalhe"]
-        if not isinstance(det, dict) or det.get("resultado") != "removido":
+        if not isinstance(det, dict):
+            continue
+        operacao = str(det.get("operacao") or "")
+        if not operacao.startswith("remover_"):
+            continue
+        # Inclui remoções confirmadas (204 -> "removido") e remoções sob grava_e_falha (504)
+        # cujo nó de revogação completou em seguida confirmando ausência no sistema.
+        if det.get("resultado") != "removido" and det.get("status") != 504:
             continue
         sistema = str(det.get("sistema") or "")
         alvo = str(det.get("alvo") or "")
@@ -641,6 +680,7 @@ def construir_app() -> tuple[App, McpToolset]:
         output_schema=PedidoExtraido,
         output_key="pedido_extraido",
         include_contents="none",
+        retry_config=RETRY_LLM,
         tools=[mcp_toolset],
     )
 
